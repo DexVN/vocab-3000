@@ -217,9 +217,10 @@ function pick(){
   if(R&&revLeft>0&&N&&done%4===3)return N;
   if(R&&revLeft>0)return R;
   if(N)return N;
-  let A=null;for(const w in S.cards){const c=S.cards[w];if(IDX.has(w)&&c.s>=0&&c.d<=now+20*MIN&&(!A||c.d<S.cards[A].d))A=w}
-  return A;
+  return null;
 }
+// soonest learning card that is not due yet (shown on the wait screen)
+function nextLearning(){let A=null;for(const w in S.cards){const c=S.cards[w];if(IDX.has(w)&&c.s>=0&&(!A||c.d<S.cards[A].d))A=w}return A}
 
 // ---------- speech ----------
 let voices=[];
@@ -235,13 +236,28 @@ function renderChips(){
 }
 function hl(ex,w){const base=w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g,'\\$&');const re=new RegExp('\\b('+base+'[a-z]*)','i');const m=ex.match(re);if(!m)return esc(ex);const i=m.index;return esc(ex.slice(0,i))+'<mark>'+esc(m[1])+'</mark>'+esc(ex.slice(i+m[1].length))}
 function blank(ex,w){const base=w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g,'\\$&');return esc(ex.replace(new RegExp('\\b'+base+'[a-z]*','ig'),'_____'))}
-function next(){
-  cur=pick();shown=false;typed=null;
+const onStudy=()=>{const v=(location.hash||'#study').slice(1);return v==='study'||!['words','stats','settings'].includes(v)};
+let waitT=null,tickT=null;
+function clearWait(){clearTimeout(waitT);clearInterval(tickT);waitT=tickT=null}
+const mmss=ms=>{const s=Math.max(0,Math.ceil(ms/1000));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+function next(ahead){
+  clearWait();
+  cur=ahead||pick();shown=false;typed=null;
   renderChips();
   const st=$('#stage');
   if(!cur){
-    const c=counts();
-    st.innerHTML=`<div class="card done"><h2>Xong phần hôm nay</h2><p>Bạn đã ôn ${(S.log[today()]?.n)||0} lượt hôm nay. Mai quay lại nhé.</p><button class="ghost" id="bMoreNew" type="button">Học thêm 5 từ mới</button></div>`;
+    const moreBtn='<button class="ghost" id="bMoreNew" type="button">Học thêm 5 từ mới</button>';
+    const A=nextLearning();
+    if(A){
+      const n=Object.values(S.cards).filter(c=>c.s>=0).length;
+      st.innerHTML=`<div class="card done" id="wait"><h2>Chờ chút nhé</h2><p>${n>1?'Còn '+n+' thẻ đang học. Thẻ tiếp theo':'Còn 1 thẻ đang học. Thẻ này'} quay lại sau <b id="wcd">${mmss(S.cards[A].d-Date.now())}</b>.</p><button class="big" id="bAhead" type="button">Ôn luôn bây giờ</button>${moreBtn}</div>`;
+      $('#bAhead').onclick=()=>next(nextLearning());
+      tickT=setInterval(()=>{const c=S.cards[A],el=$('#wcd');if(el&&c)el.textContent=mmss(c.d-Date.now())},1000);
+      waitT=setTimeout(()=>{if(!cur&&onStudy())next()},Math.max(0,S.cards[A].d-Date.now())+250);
+    }else{
+      st.innerHTML=`<div class="card done" id="done"><h2>Xong phần hôm nay</h2><p>Bạn đã ôn ${(S.log[today()]?.n)||0} lượt hôm nay. Mai quay lại nhé.</p>${moreBtn}</div>`;
+      tickT=setInterval(()=>{if(!cur&&onStudy()&&pick())next()},60e3);
+    }
     $('#bMoreNew').onclick=()=>{const t=today();S.xtra={[t]:((S.xtra||{})[t]||0)+5};save();next()};
     return;
   }
@@ -266,7 +282,7 @@ function next(){
   $('#bEx').onclick=()=>say(e[4]);
   if(curType){
     const inp=$('#tin');inp.focus();
-    inp.onkeydown=ev=>{if(ev.key==='Enter'){ev.preventDefault();check()}};
+    inp.onkeydown=ev=>{if(ev.key==='Enter'||ev.keyCode===13){ev.preventDefault();check()}};
     let h=1;$('#bHint').onclick=()=>{inp.placeholder=e[0].slice(0,h)+' '+'_ '.repeat(Math.max(0,e[0].length-h)).trim();h=Math.min(e[0].length,h+1);inp.focus()};
   }else if(S.set.auto)say(e[0]);
   ctlFront();
@@ -325,7 +341,7 @@ function renderWords(){
   const rows=W.filter(e=>(!lv||e[6]===lv)&&(fs===''||status(e[0])===+fs)&&(!q||e[0].toLowerCase().includes(q)||e[3].toLowerCase().includes(q)));
   $('#wcount').textContent=rows.length+' từ';
   const ST=['Chưa học','Đang học','Đã thuộc'];
-  $('#wlist').innerHTML=rows.slice(0,lim).map(e=>{const s=status(e[0]),c=S.cards[e[0]];const due=c&&c.s<0?' · ôn sau '+fmt(Math.max(0,c.d-Date.now())):'';
+  $('#wlist').innerHTML=rows.slice(0,lim).map(e=>{const s=status(e[0]),c=S.cards[e[0]];const due=c&&c.s<0?(c.d<endToday()?' · cần ôn hôm nay':' · ôn sau '+fmt(c.d-Date.now())):'';
     return `<div class="it"><button class="say sm" data-w="${esc(e[0])}" type="button" aria-label="Nghe ${esc(e[0])}">${SPK}</button><div><span class="w">${esc(e[0])}</span><span class="p ipa">/${esc(e[2])}/ · ${esc(e[1])} · ${esc(e[6])}</span></div><span class="st s${s}">${ST[s]}${s?esc(due):''}</span><div class="m">${esc(e[3])}</div></div>`}).join('');
   $('#more').style.display=rows.length>lim?'':'none';
 }
@@ -340,7 +356,7 @@ function renderStats(){
   $('#big3').innerHTML=`<div><b>${learned}</b>từ đã học</div><div><b>${solid}</b>từ đã thuộc chắc (hẹn ôn từ 3 tuần trở lên)</div><div><b>${streak()}</b>ngày học liên tiếp</div>`;
   $('#lvbars').innerHTML=['A1','A2','B1','B2'].map(l=>{const ws=W.filter(e=>e[6]===l),n=ws.filter(e=>S.cards[e[0]]?.s<0).length;return `<div class="b"><span>${l}</span><div class="bar"><i style="width:${ws.length?n/ws.length*100:0}%"></i></div><span>${n} / ${ws.length}</span></div>`}).join('');
   const base=dayStart(Date.now()),f=Array(7).fill(0);
-  for(const c of all){if(c.s<0){const k=Math.floor((c.d-base)/DAY);f[Math.max(0,k)]+= k<7?1:0}}
+  for(const c of all){if(c.s<0){const k=Math.floor((c.d-base)/DAY);if(k<7)f[Math.max(0,k)]++}}
   const mx=Math.max(1,...f),dn=['Hôm nay','Mai'];
   $('#fc').innerHTML=f.map((n,i)=>`<div><span>${n}</span><i style="height:${n/mx*100}%"></i><span>${dn[i]||'+'+i}</span></div>`).join('');
   const h=[];for(let i=29;i>=0;i--){const t=Date.now()-i*DAY;h.push([dk(t),S.log[dk(t)]?.n||0])}
@@ -402,7 +418,8 @@ async function initSync(){
     mergeIn(remote,false);
     // push buckets where local differs from remote
     for(const w in S.cards){const r=remote.cards[w];if(!r||(r.t||0)!==(S.cards[w].t||0))dirty.add(bk(w))}
-    if(!snap.docs.some(x=>x.id==='meta')||JSON.stringify(remote.log||{})!==JSON.stringify(S.log))metaDirty=true;
+    const mj=o=>JSON.stringify([o.log||{},o.newd||{},o.set||{}]);
+    if(!snap.docs.some(x=>x.id==='meta')||mj(remote)!==mj(S))metaDirty=true;
     db=d;uid=id;saveLocal();
     setSync('Đã đồng bộ');
     if(JSON.stringify(S.cards)!==before){renderChips();if(!shown&&location.hash!=='#settings')next()}
@@ -432,7 +449,8 @@ async function boot(){
   }catch(e){$('#stage').innerHTML='<div class="card load">Không tải được danh sách từ. Hãy tải lại trang.</div>';return}
   route();initSync();
 }
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&db&&(dirty.size||metaDirty)){clearTimeout(flushT);flush()}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&db&&(dirty.size||metaDirty)){clearTimeout(flushT);flush()}
+  if(document.visibilityState==='visible'&&W.length&&!cur&&onStudy())next()});
 boot();
 }
 </script>
